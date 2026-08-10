@@ -86,25 +86,15 @@ Supply_Chain_RAG/
 ├── rag.py                      # Retrieval, generation, citation management
 ├── config.py                   # Configuration: models, prompts, paths
 │
+├── api/                         # FastAPI backend (OPTIONAL BONUS)
+│   ├── __init__.py
+│   └── main.py                 # FastAPI endpoints: /ingest, /ask, /stats
+│
 ├── data/                        # Required assignment PDFs
 │   ├── Meridian_Supply_Chain_Review_Q1_FY2025-26.pdf
 │   └── Meridian_Procurement_Policy_Handbook_v4.2.pdf
 │
 ├── chroma_db/                  # Persistent ChromaDB vector store (22 indexed chunks)
-│
-├── tests/                       # Test scripts for validation
-│   ├── test_rag.py
-│   ├── test_q1.py through test_q10.py
-│   ├── test_all_final.py
-│   ├── quick_test.py
-│   └── diagnostic scripts...
-│
-├── docs/                        # Documentation and reports
-│   ├── TEST_RESULTS.md
-│   ├── FINAL_RESULTS.md
-│   ├── PROJECT_STATUS.md
-│   ├── IMPLEMENTATION_SUMMARY.md
-│   └── other supporting docs...
 │
 ├── requirements.txt            # Python dependencies
 ├── .env.example               # Template for environment variables (OpenRouter API key)
@@ -156,6 +146,47 @@ The system now uses OpenRouter as an OpenAI-compatible API gateway for cost opti
 **⚠️ Never commit `.env` to Git** — it's in `.gitignore`.
 
 ## Running the Application
+
+### Option 1: FastAPI Backend + Streamlit (Recommended - BONUS)
+
+**Terminal 1: Start FastAPI Backend**
+```bash
+uvicorn api.main:app --reload
+```
+
+This launches the FastAPI server at `http://localhost:8000`
+
+**Swagger Documentation:**
+```
+http://localhost:8000/docs
+```
+
+Available endpoints:
+- `GET /` — Health check
+- `POST /ingest` — Index PDF documents
+- `POST /ask` — Ask questions (requires JSON: `{"question": "...", "top_k": 8}`)
+- `GET /stats` — Collection statistics
+
+**Terminal 2: Start Streamlit App**
+```bash
+streamlit run app.py
+```
+
+Opens at `http://localhost:8501`
+
+Streamlit will automatically connect to the FastAPI backend and use it for all operations.
+
+---
+
+### Option 2: Streamlit Direct Mode (Fallback)
+
+If FastAPI is not available, Streamlit falls back to direct RAG mode:
+
+```bash
+streamlit run app.py
+```
+
+---
 
 ### Index Documents (First Time Only)
 

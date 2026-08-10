@@ -1,15 +1,135 @@
 """
 Streamlit application for Supply Chain RAG Assistant.
+
+Can operate in two modes:
+1. With FastAPI backend (recommended for bonus points)
+2. Direct RAG mode (fallback)
 """
 
 import os
 import streamlit as st
 from dotenv import load_dotenv
+import requests
+from typing import Dict, Any, Optional
 
+# Import RAG modules for fallback mode
 from ingest import ingest_documents
 from rag import answer_question, check_collection_exists, get_collection_info
 
 load_dotenv()
+
+# ============================================================
+# API Configuration
+# ============================================================
+
+FASTAPI_BASE_URL = os.getenv("FASTAPI_BASE_URL", "http://localhost:8000")
+USE_API = True  # Set to False to use direct RAG mode
+
+# ============================================================
+# API Helper Functions
+# ============================================================
+
+def api_available() -> bool:
+    """Check if FastAPI backend is running."""
+    try:
+        response = requests.get(f"{FASTAPI_BASE_URL}/", timeout=2)
+        return response.status_code == 200
+    except:
+        return False
+
+
+def call_api_ingest(uploaded_files: list) -> Optional[Dict[str, Any]]:
+    """Call /ingest endpoint with multipart file upload."""
+    if not uploaded_files:
+        return None
+
+    try:
+        # Construct multipart payload for file upload
+        files_payload = [
+            (
+                "files",
+                (
+                    uploaded_file.name,
+                    uploaded_file.getvalue(),
+                    "application/pdf"
+                )
+            )
+            for uploaded_file in uploaded_files
+        ]
+
+        response = requests.post(
+            f"{FASTAPI_BASE_URL}/ingest",
+            files=files_payload,
+            timeout=30
+        )
+
+        if response.status_code == 200:
+            return response.json()
+        elif response.status_code == 422:
+            # Validation error - show details
+            error_detail = response.json().get("detail", "Validation error")
+            st.error(f"❌ Upload validation error: {error_detail}")
+            return None
+        elif response.status_code == 400:
+            st.error("❌ Invalid file format (only PDFs allowed)")
+            return None
+        else:
+            st.error(f"❌ API Error: {response.status_code}")
+            return None
+    except requests.exceptions.ConnectionError:
+        return None
+    except requests.exceptions.Timeout:
+        st.error("❌ Upload request timed out")
+        return None
+    except Exception as e:
+        st.error(f"❌ Upload error: {str(e)}")
+        return None
+
+
+def call_api_ask(question: str, top_k: int = 8) -> Optional[Dict[str, Any]]:
+    """Call /ask endpoint."""
+    try:
+        payload = {"question": question, "top_k": top_k}
+        response = requests.post(
+            f"{FASTAPI_BASE_URL}/ask",
+            json=payload,
+            timeout=30
+        )
+
+        if response.status_code == 200:
+            return response.json()
+        elif response.status_code == 401:
+            st.error("❌ OpenRouter API key not configured")
+            return None
+        elif response.status_code == 402:
+            st.error("❌ Insufficient credits on OpenRouter")
+            return None
+        elif response.status_code == 404:
+            st.error("❌ No documents indexed")
+            return None
+        else:
+            st.error(f"❌ API Error: {response.status_code}")
+            return None
+    except requests.exceptions.ConnectionError:
+        return None
+    except requests.exceptions.Timeout:
+        st.error("❌ API request timed out")
+        return None
+    except Exception as e:
+        st.error(f"❌ API Error: {str(e)}")
+        return None
+
+
+def call_api_stats() -> Optional[Dict[str, Any]]:
+    """Call /stats endpoint."""
+    try:
+        response = requests.get(f"{FASTAPI_BASE_URL}/stats", timeout=5)
+        if response.status_code == 200:
+            return response.json()
+        else:
+            return None
+    except:
+        return None
 
 st.set_page_config(
     page_title="Supply Chain RAG Assistant",
@@ -54,6 +174,17 @@ Ask questions about supplier performance, procurement policies, and business rul
 with st.sidebar:
     st.header("⚙️ Configuration")
 
+    # Check API availability
+    api_is_running = api_available() if USE_API else False
+
+    if USE_API:
+        if api_is_running:
+            st.success("✅ FastAPI Backend Connected")
+            st.caption(f"Endpoint: {FASTAPI_BASE_URL}")
+        else:
+            st.warning("⚠️ FastAPI Backend Not Available")
+            st.caption("Run: `uvicorn api.main:app --reload`")
+
     # API Key check
     api_key = os.getenv("OPENROUTER_API_KEY")
     if not api_key:
@@ -65,16 +196,29 @@ with st.sidebar:
 
     # Collection status
     st.subheader("📊 Collection Status")
-    info = get_collection_info()
 
-    if info.get("exists"):
-        st.success(f"✅ Collection Ready")
-        st.metric("Total Chunks", info.get("chunks", 0))
-        st.markdown("**Indexed Documents:**")
-        for doc in info.get("documents", []):
-            st.text(f"  • {doc}")
+    if USE_API and api_is_running:
+        # Get stats from API
+        stats = call_api_stats()
+        if stats:
+            st.success(f"✅ Collection Ready")
+            st.metric("Total Chunks", stats.get("total_chunks", 0))
+            st.markdown("**Models:**")
+            st.caption(f"Embedding: {stats.get('embedding_model', 'N/A')}")
+            st.caption(f"LLM: {stats.get('llm_model', 'N/A')}")
+        else:
+            st.warning("⚠️ Unable to fetch collection stats")
     else:
-        st.warning("⚠️ No indexed documents. Use the Index tab to process PDFs.")
+        # Fallback to direct mode
+        info = get_collection_info()
+        if info.get("exists"):
+            st.success(f"✅ Collection Ready")
+            st.metric("Total Chunks", info.get("chunks", 0))
+            st.markdown("**Indexed Documents:**")
+            for doc in info.get("documents", []):
+                st.text(f"  • {doc}")
+        else:
+            st.warning("⚠️ No indexed documents. Use the Index tab to process PDFs.")
 
     st.divider()
 
@@ -117,13 +261,26 @@ with tab1:
     if st.button("📑 Index Documents", use_container_width=True):
         with st.spinner("Processing documents..."):
             try:
-                new_added, total = ingest_documents()
-
-                st.success(f"""
+                if USE_API and api_is_running:
+                    # Use API
+                    result = call_api_ingest(uploaded_files)
+                    if result:
+                        st.success(f"""
+**Indexing Complete!**
+- Files processed: {result.get('files', 0)}
+- Total chunks in collection: {result.get('chunks', 0)}
+- {result.get('message', '')}
+                        """)
+                    else:
+                        st.error("Failed to ingest documents via API")
+                else:
+                    # Fallback to direct mode
+                    new_added, total = ingest_documents()
+                    st.success(f"""
 **Indexing Complete!**
 - New chunks added: {new_added}
 - Total chunks in collection: {total}
-                """)
+                    """)
 
                 # Refresh collection info
                 st.rerun()
@@ -165,31 +322,50 @@ with tab2:
             else:
                 with st.spinner("Searching documents..."):
                     try:
-                        result = answer_question(question)
+                        if USE_API and api_is_running:
+                            # Use API
+                            result = call_api_ask(question, top_k=8)
+                            if result:
+                                # Display answer
+                                st.markdown("### Answer")
+                                st.markdown(f'<div class="answer-box">{result["answer"]}</div>', unsafe_allow_html=True)
 
-                        # Display answer
-                        st.markdown("### Answer")
-                        st.markdown(f'<div class="answer-box">{result["answer"]}</div>', unsafe_allow_html=True)
-
-                        # Display sources
-                        if result.get("sources"):
-                            st.markdown("### Sources")
-                            for source in result["sources"]:
-                                file = source.get("file", "Unknown")
-                                page = source.get("page", "?")
-                                st.markdown(f'<div class="source-box"><strong>{file}</strong> — Page {page}</div>', unsafe_allow_html=True)
+                                # Display sources
+                                if result.get("sources"):
+                                    st.markdown("### Sources")
+                                    for source in result["sources"]:
+                                        file = source.get("file", "Unknown")
+                                        page = source.get("page", "?")
+                                        st.markdown(f'<div class="source-box"><strong>{file}</strong> — Page {page}</div>', unsafe_allow_html=True)
+                                else:
+                                    st.info("No specific sources (answer from general context)")
                         else:
-                            st.info("No specific sources (answer from general context)")
+                            # Fallback to direct mode
+                            result = answer_question(question)
 
-                        # Optional: Show retrieved chunks
-                        with st.expander("🔍 Retrieved Context (Debug)"):
-                            if result.get("retrieved_chunks"):
-                                for i, chunk in enumerate(result["retrieved_chunks"], 1):
-                                    st.markdown(f"**Chunk {i}** (Page {chunk.get('page')} - {chunk.get('filename')})")
-                                    st.text(chunk.get("content", "")[:500] + "...")
-                                    st.divider()
+                            # Display answer
+                            st.markdown("### Answer")
+                            st.markdown(f'<div class="answer-box">{result["answer"]}</div>', unsafe_allow_html=True)
+
+                            # Display sources
+                            if result.get("sources"):
+                                st.markdown("### Sources")
+                                for source in result["sources"]:
+                                    file = source.get("file", "Unknown")
+                                    page = source.get("page", "?")
+                                    st.markdown(f'<div class="source-box"><strong>{file}</strong> — Page {page}</div>', unsafe_allow_html=True)
                             else:
-                                st.text("No chunks retrieved")
+                                st.info("No specific sources (answer from general context)")
+
+                            # Optional: Show retrieved chunks
+                            with st.expander("🔍 Retrieved Context (Debug)"):
+                                if result.get("retrieved_chunks"):
+                                    for i, chunk in enumerate(result["retrieved_chunks"], 1):
+                                        st.markdown(f"**Chunk {i}** (Page {chunk.get('page')} - {chunk.get('filename')})")
+                                        st.text(chunk.get("content", "")[:500] + "...")
+                                        st.divider()
+                                else:
+                                    st.text("No chunks retrieved")
 
                     except Exception as e:
                         st.error(f"Error: {str(e)}")
